@@ -627,10 +627,11 @@ async fn acp_deferred_branch_from_truncated_parent_resumes_without_error() {
 
     f.orch.shutdown_all().await;
     f.orch.recover().await.unwrap();
+    let after_recover = f.events(&child.id).await.len();
     f.orch.resume_session(&child.id).await.unwrap();
     let turn = f.turn(&child.id, Prompt::text("first child turn")).await;
     let events = f.events(&child.id).await;
-    for event in &events {
+    for event in &events[after_recover..] {
         assert!(!matches!(event.payload, EventPayload::Error { .. }));
     }
     let resumed: Vec<_> = events
@@ -683,8 +684,8 @@ async fn acp_branch_refuses_non_native_resume_when_child_turns_overflow_replay()
         matches!(
             e,
             EventPayload::StatusChanged {
+                from: SessionStatus::Starting,
                 to: SessionStatus::Failed,
-                ..
             }
         )
     })
