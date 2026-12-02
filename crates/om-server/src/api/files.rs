@@ -1098,7 +1098,10 @@ mod tests {
         assert!(long_ext.len() > 255);
         let (rel, _) = copy_file_into_worktree(&src, dir.path(), sub, &long_ext).unwrap();
         let leaf = rel.strip_prefix("uploads/").unwrap();
-        assert!(leaf.starts_with('📄'), "expected non-empty stem, got {leaf}");
+        assert!(
+            leaf.starts_with('📄'),
+            "expected non-empty stem, got {leaf}"
+        );
         assert!(!leaf.starts_with('-'));
         if leaf != long_ext {
             assert!(leaf.len() <= 255);
