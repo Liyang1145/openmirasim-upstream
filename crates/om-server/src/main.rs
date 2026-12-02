@@ -246,9 +246,13 @@ Environment:
   OM_DATA_DIR      Data directory (default: ./data)";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(arg) = std::env::args_os().nth(1) else {
+    let mut args = std::env::args_os().skip(1);
+    let Some(arg) = args.next() else {
         return serve();
     };
+    if args.next().is_some() {
+        return Err("unexpected argument. Run `om-server --help` for usage.".into());
+    }
     match arg.to_str() {
         Some("-h" | "--help") => println!("{HELP}"),
         Some("-V" | "--version") => println!("om-server {}", env!("CARGO_PKG_VERSION")),

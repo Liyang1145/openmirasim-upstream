@@ -28,6 +28,7 @@ pub(crate) const MAX_TRANSFER_FILE_BYTES: usize = 50 * 1024 * 1024;
 pub(crate) const MAX_INLINE_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
 
 const MAX_FILENAME_CHARS: usize = 180;
+const MAX_EXTENSION_CHARS: usize = 20;
 const MAX_NOTE_CHARS: usize = 500;
 const MAX_QUERY_CHARS: usize = 120;
 const MAX_TTL_SECS: u64 = 365 * 24 * 60 * 60;
@@ -205,7 +206,7 @@ pub(crate) fn sanitize_filename(raw: &str) -> String {
     } else if let Some((stem, ext)) = trimmed.rsplit_once('.')
         && !stem.is_empty()
         && !ext.is_empty()
-        && ext.chars().count() <= 20
+        && ext.chars().count() <= MAX_EXTENSION_CHARS
     {
         let keep_stem = MAX_FILENAME_CHARS.saturating_sub(ext.chars().count() + 1);
         let prefix: String = stem.chars().take(keep_stem).collect();
@@ -455,7 +456,10 @@ fn worktree_filename(dir: &FsPath, name: String) -> String {
     }
     let digest = Sha256::digest(name.as_bytes());
     let mut suffix = format!("-{}", hex_lower(&digest[..8]));
-    if let Some((_, extension)) = name.rsplit_once('.')
+    if let Some((stem, extension)) = name.rsplit_once('.')
+        && !stem.is_empty()
+        && !extension.is_empty()
+        && extension.chars().count() <= MAX_EXTENSION_CHARS
         && suffix.len() + 1 + extension.len() < MAX_BYTES
     {
         suffix.push('.');
@@ -575,6 +579,16 @@ fn copy_file_into_worktree(
     Ok((posix_parts.join("/"), copied))
 }
 
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Publish the completed copy in a single rename so a failed write leaves the user's
 /// previous file intact and readers never observe a partially delivered attachment.
 fn publish_dropped_file(src: &FsPath, dir: &FsPath, dest: &FsPath) -> std::io::Result<u64> {
@@ -585,7 +599,19 @@ fn publish_dropped_file(src: &FsPath, dir: &FsPath, dest: &FsPath) -> std::io::R
         .as_file()
         .set_permissions(source.metadata()?.permissions())?;
     staged.as_file().sync_all()?;
-    staged.persist(dest)?;
+    // Close the handle and clear Windows temporary attributes before renaming so
+    // replacing an open destination uses POSIX rename semantics on NTFS.
+    let temp_path = staged.into_temp_path();
+    let staged_path = temp_path.keep().map_err(|e| e.error)?;
+    let mut cleanup = RemoveOnDrop(Some(staged_path));
+    if let Some(path) = cleanup.0.as_deref() {
+        std::fs::rename(path, dest)?;
+    }
+    cleanup.0 = None;
+    #[cfg(unix)]
+    if let Ok(parent) = std::fs::File::open(dir) {
+        let _ = parent.sync_all();
+    }
     Ok(bytes)
 }
 
@@ -1065,6 +1091,18 @@ mod tests {
         assert_eq!(exact.len(), 255);
         let (rel, _) = copy_file_into_worktree(&src, dir.path(), sub, &exact).unwrap();
         assert_eq!(rel, format!("uploads/{exact}"));
+
+        // A long multibyte extension must not squeeze out the stem into a leading-`-` name.
+        let long_ext = format!("📄{}.{}ab", "a".repeat(20), "文".repeat(78));
+        assert!(long_ext.chars().count() <= MAX_FILENAME_CHARS);
+        assert!(long_ext.len() > 255);
+        let (rel, _) = copy_file_into_worktree(&src, dir.path(), sub, &long_ext).unwrap();
+        let leaf = rel.strip_prefix("uploads/").unwrap();
+        assert!(leaf.starts_with('📄'), "expected non-empty stem, got {leaf}");
+        assert!(!leaf.starts_with('-'));
+        if leaf != long_ext {
+            assert!(leaf.len() <= 255);
+        }
     }
 
     #[test]
@@ -1094,6 +1132,12 @@ mod tests {
         std::io::Read::read_to_end(&mut reader, &mut original).unwrap();
         assert_eq!(original, b"hello quick transfer");
         assert_eq!(std::fs::read(staged_path).unwrap(), b"new version");
+
+        // Failed rename cleans up the staged temp file without leaving orphans.
+        let fail_dir = dir.path().join("fail-dir");
+        std::fs::create_dir(&fail_dir).unwrap();
+        assert!(publish_dropped_file(&src, &fail_dir, &fail_dir).is_err());
+        assert!(std::fs::read_dir(&fail_dir).unwrap().next().is_none());
 
         #[cfg(unix)]
         {

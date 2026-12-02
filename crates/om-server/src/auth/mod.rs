@@ -62,13 +62,19 @@ fn write_bootstrap_file(path: &Path, secret: &str) -> std::io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     #[cfg(unix)]
-    let directory = std::fs::File::open(parent)?;
+    let directory = std::fs::File::open(parent);
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(secret.as_bytes())?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(path)?;
     #[cfg(unix)]
-    directory.sync_all()?;
+    if let Err(err) = directory.and_then(|dir| dir.sync_all()) {
+        tracing::warn!(
+            path = %path.display(),
+            error = %err,
+            "failed to sync parent directory after writing bootstrap token file"
+        );
+    }
     Ok(())
 }
 

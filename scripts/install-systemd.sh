@@ -97,6 +97,8 @@ cleanup() {
   done
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ---------- Logging ----------
 if [ -t 1 ]; then
@@ -1114,7 +1116,7 @@ stage_web_assets() {
   TEMP_DIRS+=("$STAGED_WEB_DIR")
   cp -a -- "$RESOLVED_WEB_DIR/." "$STAGED_WEB_DIR/"
   chown -R root:root "$STAGED_WEB_DIR"
-  chmod -R a+rX "$STAGED_WEB_DIR"
+  chmod -R go-w,a+rX "$STAGED_WEB_DIR"
   [ -f "$STAGED_WEB_DIR/index.html" ] || die "Staged Web UI is missing a usable index.html."
 }
 

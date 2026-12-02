@@ -594,11 +594,12 @@ export function App() {
           setWorktreeOpen(false);
           setStageView("split");
         }
-        if (r.approvalId) {
-          setHighlightedApprovalId(r.approvalId);
-        } else if (r.turnId && targetId) {
-          setHighlightedTurn({ sessionId: targetId, turnId: r.turnId });
-        }
+        setHighlightedApprovalId(r.approvalId ?? null);
+        setHighlightedTurn(
+          !r.approvalId && r.turnId && targetId
+            ? { sessionId: targetId, turnId: r.turnId }
+            : null
+        );
         if (r.drawer === "worktree") {
           setWorktreeOpen(true);
           setInspectorOpen(false);

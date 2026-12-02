@@ -10,10 +10,10 @@ function cacheShell() {
     precaching = (async () => {
       const cache = await caches.open(CACHE_NAME);
       // addAll commits the whole shell atomically, including the root document.
-      if (await cache.match("/")) return;
-      const signal = AbortSignal.timeout(30_000);
+      if (await cache.match("/", { ignoreVary: true })) return;
+      const signal = typeof AbortSignal !== "undefined" ? AbortSignal.timeout?.(30_000) : undefined;
       const requests = Object.entries(shell.files).map(([url, integrity]) =>
-        new Request(url, { cache: "reload", integrity, signal })
+        new Request(url, signal ? { cache: "reload", integrity, signal } : { cache: "reload", integrity })
       );
       await cache.addAll(requests);
     })().finally(() => { precaching = undefined; });
@@ -67,7 +67,7 @@ self.addEventListener("fetch", (event) => {
       if (response.ok) return cacheShell();
     }).catch(() => undefined));
     event.respondWith(online.catch(async () =>
-      (await caches.match("/", { cacheName: CACHE_NAME }).catch(() => undefined)) || Response.error()
+      (await caches.match("/", { cacheName: CACHE_NAME, ignoreVary: true }).catch(() => undefined)) || Response.error()
     ));
   } else if (!url.search && url.pathname !== "/" && Object.hasOwn(shell.files, url.pathname)) {
     // The browser can add Origin to module requests after HTML navigation. These

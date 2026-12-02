@@ -25,6 +25,9 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
+const BRANCH_REPLAY_NOTICE: &str =
+    "Agent 不支持原生恢复。此分支将从保存的用户消息和回复继续，工具的临时状态无法恢复。";
+
 pub(crate) enum Command {
     Prompt {
         member: Option<MemberId>,
@@ -250,9 +253,12 @@ impl Actor {
             return Ok(());
         }
         let start = if let Some(start) = replayed {
-            self.append(vec![EventPayload::Error {
-                message: "Agent 不支持原生恢复。此分支将从保存的用户消息和回复继续，工具的临时状态无法恢复。".into(),
-            }]).await?;
+            if start.delivered || start.uncertain {
+                self.append(vec![EventPayload::Error {
+                    message: BRANCH_REPLAY_NOTICE.into(),
+                }])
+                .await?;
+            }
             start
         } else {
             let Some(start) = self
@@ -1042,7 +1048,7 @@ pub(crate) async fn run(
                 )
                 && let Some(snapshot) = actor.db.branch_startup(actor.id.clone(), false).await?
             {
-                if snapshot.history_truncated {
+                if snapshot.replay_truncated {
                     return Err(CoreError::Harness("Agent 不支持原生恢复，保存的分支对话超出完整回放范围。可从已完成的轮次创建新分支。".into()));
                 }
                 let fresh = spec

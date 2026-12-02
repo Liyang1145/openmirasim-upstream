@@ -587,6 +587,121 @@ async fn acp_branch_recovers_its_own_dialogue_when_native_load_is_unsupported() 
     f.orch.shutdown_all().await;
 }
 
+#[tokio::test]
+async fn acp_deferred_branch_from_truncated_parent_resumes_without_error() {
+    let f = Fixture::new().await;
+    let harness = om_server::acp::AcpHarness::new(
+        "fresh-acp",
+        om_core::sandbox::CommandSpec::new(env!("CARGO_BIN_EXE_om-fake-acp-agent"))
+            .env("FAKE_ACP_NO_LOAD", "1"),
+    );
+    f.orch.registry().register(Arc::new(harness));
+    let parent = f.source(None, false).await;
+    let long = format!("old-marker {} latest-marker", "你好".repeat(5000));
+    let selected = f.turn(&parent.id, Prompt::text(long)).await;
+    let child = f
+        .create(
+            &parent.id,
+            json!({
+                "mode": "fork",
+                "turn_id": selected,
+                "request_id": "deferred-truncated",
+                "harness_id": "fresh-acp"
+            }),
+        )
+        .await;
+    f.wait_for(&child.id, |e| {
+        matches!(
+            e,
+            EventPayload::StatusChanged {
+                to: SessionStatus::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+    let transferred = f.history(&child.id).await;
+    assert_eq!(transferred["origin"]["history_truncated"], true);
+    let stored = f.orch.db().get_session(&child.id).await.unwrap();
+    assert!(stored.native_session_id.is_some());
+
+    f.orch.shutdown_all().await;
+    f.orch.recover().await.unwrap();
+    f.orch.resume_session(&child.id).await.unwrap();
+    let turn = f.turn(&child.id, Prompt::text("first child turn")).await;
+    let events = f.events(&child.id).await;
+    for event in &events {
+        assert!(!matches!(event.payload, EventPayload::Error { .. }));
+    }
+    let resumed: Vec<_> = events
+        .into_iter()
+        .filter(|ev| {
+            matches!(
+                &ev.payload,
+                EventPayload::AgentMessageChunk { turn_id, .. } if turn_id == &turn
+            )
+        })
+        .collect();
+    let answer = response(&resumed);
+    assert!(answer.contains("latest-marker"), "{answer}");
+    assert!(answer.contains("first child turn"), "{answer}");
+    assert!(!answer.contains("old-marker"), "{answer}");
+    f.orch.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn acp_branch_refuses_non_native_resume_when_child_turns_overflow_replay() {
+    let f = Fixture::new().await;
+    let harness = om_server::acp::AcpHarness::new(
+        "fresh-acp",
+        om_core::sandbox::CommandSpec::new(env!("CARGO_BIN_EXE_om-fake-acp-agent"))
+            .env("FAKE_ACP_NO_LOAD", "1"),
+    );
+    f.orch.registry().register(Arc::new(harness));
+    let parent = f.source(None, false).await;
+    let selected = f.turn(&parent.id, Prompt::text("short parent")).await;
+    let child = f
+        .create(
+            &parent.id,
+            json!({
+                "mode": "fork",
+                "turn_id": selected,
+                "request_id": "overflow-child",
+                "harness_id": "fresh-acp",
+                "instruction": "child start"
+            }),
+        )
+        .await;
+    f.wait_for(&child.id, |e| matches!(e, EventPayload::TurnEnded { .. }))
+        .await;
+    f.turn(&child.id, Prompt::text("a".repeat(15_000))).await;
+
+    f.orch.shutdown_all().await;
+    f.orch.recover().await.unwrap();
+    f.orch.resume_session(&child.id).await.unwrap();
+    f.wait_for(&child.id, |e| {
+        matches!(
+            e,
+            EventPayload::StatusChanged {
+                to: SessionStatus::Failed,
+                ..
+            }
+        )
+    })
+    .await;
+    let events = f.events(&child.id).await;
+    let mut refused = false;
+    for event in &events {
+        if let EventPayload::Error { message } = &event.payload
+            && message.contains("超出完整回放范围")
+        {
+            refused = true;
+        }
+    }
+    assert!(refused, "expected replay-cap refusal error in {events:?}");
+    f.orch.shutdown_all().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cli_adapters_receive_changed_model_and_independent_history_without_native_resume() {
